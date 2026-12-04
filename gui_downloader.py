@@ -108,8 +108,6 @@ SESSION_PATHS = resolve_session_paths(APP_DIR)
 CONFIG_DIR = SESSION_PATHS.config_dir
 CONFIG_FILE = SESSION_PATHS.config_file
 COOKIES_FILE = SESSION_PATHS.cookies_file
-PROJECT_URL = "https://github.com/ULing19/DingTalkDownloader"
-UPSTREAM_URL = "https://github.com/NAXG/GoDingtalk"
 COLLECTOR_SETTINGS = (
     Path(
         os.environ.get(
@@ -161,7 +159,12 @@ def _activate_download_client(order_id: str) -> Tuple[bool, str]:
         import license_client
 
         authorized, detail = license_client.activate(order_id)
-        return bool(authorized), str(detail or "授权激活失败")
+        detail = str(detail or "授权激活失败")
+        if not authorized and any(
+            marker in detail for marker in ("订单号", "兑换码", "闲鱼")
+        ):
+            detail = "激活码无效或尚未开通，请核对激活码或联系卖家。"
+        return bool(authorized), detail
     except Exception:
         return False, "授权激活发生错误，请稍后重试。"
 
@@ -2233,14 +2236,6 @@ def build_gui():
     login_btn = ctk.CTkButton(
         secondary_ctrl, text="重新登录", width=100, height=36, fg_color="#555", hover_color="#666"
     )
-    repo_btn = ctk.CTkButton(
-        secondary_ctrl,
-        text="GitHub 仓库",
-        width=112,
-        height=36,
-        fg_color="#3b82f6",
-        hover_color="#2563eb",
-    )
     update_btn = ctk.CTkButton(
         secondary_ctrl,
         text="检查更新",
@@ -2302,15 +2297,6 @@ def build_gui():
             app.destroy()
         except Exception:
             pass
-
-    def open_project_link():
-        try:
-            if sys.platform == "win32":
-                os.startfile(PROJECT_URL)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", PROJECT_URL])
-        except Exception as exc:
-            messagebox.showerror("打开链接失败", str(exc))
 
     def _format_update_size(size: int) -> str:
         if size >= 1024 * 1024:
@@ -2411,7 +2397,7 @@ def build_gui():
         update_running = True
         update_btn.configure(state="disabled", text="检查中…")
         refresh_action_states()
-        log("正在检查 GitHub 最新版本…")
+        log("正在检查新版…")
 
         def worker() -> None:
             try:
@@ -2473,7 +2459,7 @@ def build_gui():
     # on the second row instead of being clipped off the right edge.
     for column in range(3):
         primary_ctrl.grid_columnconfigure(column, weight=1, uniform="primary")
-    for column in range(4):
+    for column in range(3):
         secondary_ctrl.grid_columnconfigure(column, weight=1, uniform="secondary")
     primary_ctrl.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(0, 8), pady=(0, 6))
     secondary_ctrl.grid(row=1, column=0, columnspan=2, sticky="ew", padx=(0, 8))
@@ -2482,8 +2468,7 @@ def build_gui():
     parse_btn.grid(row=0, column=2, sticky="ew", padx=(4, 0))
     open_btn.grid(row=0, column=0, sticky="ew", padx=(0, 4))
     login_btn.grid(row=0, column=1, sticky="ew", padx=4)
-    repo_btn.grid(row=0, column=2, sticky="ew", padx=4)
-    update_btn.grid(row=0, column=3, sticky="ew", padx=(4, 0))
+    update_btn.grid(row=0, column=2, sticky="ew", padx=(4, 0))
 
     layout_signature = None
     layout_pending = None
@@ -2546,12 +2531,13 @@ def build_gui():
 
         for frame, buttons, columns in (
             (primary_ctrl, (start_btn, stop_btn, parse_btn), 2 if width < 560 else 3),
-            (secondary_ctrl, (open_btn, login_btn, repo_btn, update_btn), 2 if width < 600 else 4),
+            (secondary_ctrl, (open_btn, login_btn, update_btn), 2 if width < 600 else 3),
         ):
+            action_font = ctk.CTkFont(size=11 if width < 340 else 13)
             for column in range(4):
                 frame.grid_columnconfigure(column, weight=1 if column < columns else 0, uniform="actions" if column < columns else "", minsize=0)
             for index, button in enumerate(buttons):
-                button.configure(width=110, height=24 if height < 300 else 36)
+                button.configure(width=110, height=24 if height < 300 else 36, font=action_font)
                 button.grid(row=index // columns, column=index % columns, sticky="ew", padx=4, pady=2 if height < 300 else 3)
         primary_ctrl.grid_configure(padx=4, pady=(4, 0))
         secondary_ctrl.grid_configure(padx=4, pady=(0, 4))
@@ -3127,14 +3113,14 @@ def build_gui():
                             return
                         if license_detail != "尚未激活" and not messagebox.askyesno(
                             "授权校验未通过",
-                            f"{license_detail}\n\n是否重新输入兑换信息？",
+                            f"{license_detail}\n\n是否重新输入激活码？",
                         ):
                             log("授权校验未通过，下载未启动。")
                             refresh_action_states()
                             return
                         order_id = simpledialog.askstring(
                             "激活下载器",
-                            "请输入闲鱼订单号（订单号同时作为兑换码）：",
+                            "请输入激活码：",
                             parent=app,
                         )
                         if not order_id:
@@ -3160,9 +3146,9 @@ def build_gui():
                                     log(f"授权失败：{detail}")
                                     return
                                 messagebox.showinfo(
-                                    "授权成功", "本机已绑定此订单授权，可以开始下载。"
+                                    "激活成功", "本机已绑定此激活码，可以开始下载。"
                                 )
-                                log("授权成功，本机已绑定闲鱼订单。")
+                                log("激活成功，本机已绑定激活码。")
                                 start_download(
                                     session_checked=session_checked,
                                     license_checked=True,
@@ -3510,7 +3496,6 @@ def build_gui():
     parse_btn.configure(command=parse_to_tasks)
     open_btn.configure(command=open_save_dir)
     login_btn.configure(command=lambda: do_login(False))
-    repo_btn.configure(command=open_project_link)
     collector_btn.configure(command=auto_collect_open_groups)
 
     # 启动时预填：若剪贴板/常用目录有 链接.txt 不自动导入，只提示
@@ -3542,7 +3527,7 @@ def build_gui():
     if sample.exists():
         log(f"提示: 可导入 {sample}")
 
-    log(f"当前版本：v{CURRENT_VERSION}；可点击“检查更新”获取 GitHub 新版。")
+    log(f"当前版本：v{CURRENT_VERSION}；可点击“检查更新”获取新版。")
     schedule_ui(lambda: check_updates(False), 3500)
 
     app.protocol("WM_DELETE_WINDOW", on_close)

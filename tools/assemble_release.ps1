@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$RootDir,
-    [string]$Version = '1.3.29'
+    [string]$Version = '1.3.30'
 )
 
 $ErrorActionPreference = 'Stop'

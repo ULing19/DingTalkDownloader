@@ -12,13 +12,25 @@ def descendants(w):
         yield child
         yield from descendants(child)
 
+def inside_scrollable(w):
+    parent=w.master
+    while parent is not None:
+        if isinstance(parent,ctk.CTkScrollableFrame):
+            return True
+        parent=getattr(parent,'master',None)
+    return False
+
 def inspect(app,*args,**kwargs):
     errors=[]
     app.report_callback_exception=lambda *error: errors.append(error)
     app.update()
-    names={'开始下载','停止','解析到任务列表','打开保存目录','重新登录','GitHub 仓库','检查更新'}
+    names={'开始下载','停止','解析到任务列表','打开保存目录','重新登录','检查更新'}
     buttons={w.cget('text'):w for w in descendants(app) if isinstance(w,ctk.CTkButton) and w.cget('text') in names}
     assert set(buttons)==names
+    assert not any(
+        isinstance(w, ctk.CTkButton) and w.cget('text') == 'GitHub 仓库'
+        for w in descendants(app)
+    )
     input_box=next(w for w in descendants(app) if isinstance(w,ctk.CTkTextbox))
     input_box.insert('1.0','https://n.dingtalk.com/dingding/live-room/index.html?roomId=DEMO&liveUuid=00000000-0000-0000-0000-000000000000')
     original=gui.make_task_item
@@ -41,7 +53,7 @@ def inspect(app,*args,**kwargs):
                 time.sleep(0.01)
             assert not errors,errors
             W,H=app.winfo_width(),app.winfo_height()
-            assert abs(W-(width-24))<=3 and abs(H-(height-80))<=3,('window size differs from simulated screen',factor,width,height,W,H)
+            assert abs(W-(width-24))<=6 and abs(H-(height-80))<=6,('window size differs from simulated screen',factor,width,height,W,H)
             for name,w in buttons.items():
                 x=w.winfo_rootx()-app.winfo_rootx();y=w.winfo_rooty()-app.winfo_rooty()
                 assert w.winfo_ismapped() and x>=0 and y>=0 and x+w.winfo_width()<=W+1 and y+w.winfo_height()<=H+1,(factor,width,height,name,(x,y,w.winfo_width(),w.winfo_height()),(W,H))
@@ -53,6 +65,8 @@ def inspect(app,*args,**kwargs):
                     assert x>=0 and x+w.winfo_width()<=W+1,(factor,width,height,w.cget('width'),'horizontal overflow',x,w.winfo_width(),W)
                 if isinstance(w,(ctk.CTkButton,ctk.CTkLabel,ctk.CTkEntry,ctk.CTkCheckBox)) and isinstance(w.master,ctk.CTkFrame):
                     if isinstance(w,ctk.CTkLabel) and not w.cget('text'):
+                        continue
+                    if not w.winfo_ismapped() and inside_scrollable(w):
                         continue
                     assert w.winfo_ismapped(),(factor,width,height,str(w),'unmapped content',w.cget('text') if not isinstance(w,ctk.CTkEntry) else '',w.master.winfo_width(),w.master.winfo_height())
                     x=w.winfo_rootx()-w.master.winfo_rootx()

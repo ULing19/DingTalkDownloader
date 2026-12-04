@@ -9,31 +9,37 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.29/DingTalkDownloader_1.3.29_Setup.exe">下载 64 位安装版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_Setup.exe">下载 64 位安装版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.29/DingTalkDownloader_1.3.29_Portable.zip">下载 64 位绿色版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_Portable.zip">下载 64 位绿色版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.29/DingTalkDownloader_1.3.29_x86_Setup.exe">32 位实验安装版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_x86_Setup.exe">32 位实验安装版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.29/DingTalkDownloader_1.3.29_x86_Portable.zip">32 位实验绿色版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_x86_Portable.zip">32 位实验绿色版</a>
   ·
   <a href="https://m.tb.cn/h.8FqsHCP?tk=wj9xTlzLKNU">闲鱼店铺</a>
   ·
   <a href="https://github.com/ULing19/DingTalkDownloader/issues">问题反馈</a>
 </p>
 
-**当前版本：1.3.29**　|　QQ群：**1103756143**　|　[全部版本](https://github.com/ULing19/DingTalkDownloader/releases)
+**当前版本：1.3.30**　|　QQ群：**1103756143**　|　[全部版本](https://github.com/ULing19/DingTalkDownloader/releases)
 
-> 公开发行版均需要有效的闲鱼订单号授权后才能下载；一个订单最多绑定两台设备。旧版无授权发行包已从 Releases 撤下，请使用当前版本。
+> 公开发行版均需要有效的激活码授权后才能下载；一个激活码最多绑定两台设备。旧版无授权发行包已从 Releases 撤下，请使用当前版本。
 
 ## 项目介绍
 
 本项目把钉钉内容整理、链接解析、下载和文件检查放在一个图形界面中。支持单条链接，也支持导入多条任务；群回放、闪记、群文件/钉盘会按链接类型交给对应引擎处理。
 
+### 1.3.30 界面入口与激活流程调整
+
+- 移除主界面的 GitHub 仓库按钮，保留“检查更新”功能。
+- 首次授权输入统一使用“激活码”称呼，成功提示、日志和失败提示不再展示订单号或闲鱼订单表述。
+- 保留既有授权文件、离线授权租约、钉钉登录状态和下载结果；覆盖升级后无需重新激活。
+
 ### 1.3.29 授权连接修复
 
 - 连接 Cloudflare 超时时，尝试通过源站连接同一授权域名，继续严格验证 TLS 证书。
-- 首次输入订单号后的激活请求在后台执行，网络缓慢时窗口保持响应并显示进度。
+- 首次输入激活码后的授权请求在后台执行，网络缓慢时窗口保持响应并显示进度。
 - 源站地址作为备用配置内置，源站地址变化时需要更新软件；服务端明确拒绝的授权不会通过备用线路绕过。
 
 ### 1.3.28 下载启动无响应修复
@@ -42,7 +48,7 @@
 - 钉钉会话校验成功后直接继续下载，不再重复执行一次授权联网校验。
 - 保存目录不可写、磁盘空间不足或后台任务无法启动时，显示具体错误并恢复按钮状态。
 - 单个界面回调异常不会再中断整个事件队列；日志会记录启动失败阶段，便于远程排查。
-- 保留 1.3.27 的 `license.uling19.com` 直连与系统代理回退策略，升级保留订单授权、钉钉登录状态和已有视频。
+- 保留 1.3.27 的 `license.uling19.com` 直连与系统代理回退策略，升级保留激活状态、钉钉登录状态和已有视频。
 
 ### 1.3.26 钉钉文档与原文件兼容
 
@@ -51,7 +57,7 @@
 - 已用 64 位软件实际下载一份 Excel 文件，大小与链接中的 14,370 字节一致，XLSX 内部结构和 CRC 校验通过。
 - 浏览器能打开文件，但下载器提示无权限时，请点击软件里的“重新登录”，用拥有该文件权限的同一账号授权。浏览器登录与软件登录相互独立。
 - 新增 `/i/nodes/…` 文档节点解析（实验功能），尝试提取原文件标识；在线文字文档可滚动读取正文，原文件未取得时另存明确标注的 `.txt` 并提示“需检查”。在线表格、画布和所有文档类型的原件输出尚未完整验证。
-- 沿用原来的解析和下载按钮。64 位、32 位均提供安装包与绿色版；正常覆盖升级保留订单授权、登录态和下载结果。32 位仍为实验版。
+- 沿用原来的解析和下载按钮。64 位、32 位均提供安装包与绿色版；正常覆盖升级保留激活状态、登录态和下载结果。32 位仍为实验版。
 
 详细步骤和验证范围见 [钉钉文档与原文件使用说明](docs/document-nodes.md)。
 
@@ -84,7 +90,7 @@
 ### 授权复查修复
 
 - 修复已激活电脑在定期复查时提示 `last_online_at`、`server_expires_at` 不允许的问题。
-- 校验请求只发送订单号、兑换码和设备标识，本地租约信息保持在本机；升级后原有授权自动保留。
+- 校验请求只发送激活标识和设备标识，本地租约信息保持在本机；升级后原有激活状态自动保留。
 
 ### 授权网络容错
 
@@ -96,7 +102,7 @@
 - 可选择任务、保存目录、分片线程数和同时下载数量；同名文件会自动编号，避免覆盖。
 - 下载后检查音视频轨道和时间轴；支持安装版、绿色版和版本更新。
 - 可选为文件名添加任务序号和回放日期；日期取回放上传/创建时间或标题日期，不使用下载当天日期。
-- 闲鱼订单授权最多绑定两台设备；授权文件绑定当前 Windows 用户与机器，正常升级后授权保留。
+- 每个激活码最多绑定两台设备；授权文件绑定当前 Windows 用户与机器，正常升级后激活状态保留。
 - 首次激活或定期刷新需要联网；同机授权后 24 小时内不会重复请求授权站点，授权站点临时不可达时可离线使用最多 30 天。
 
 64 位版本为普通 Windows 用户推荐版本；32 位版本为实验版，尚未在真实 32 位 Windows 设备完成全链路验证。
@@ -180,7 +186,7 @@
 
 ## 界面预览
 
-左侧输入链接，右侧查看任务和日志，底部统一控制登录、保存目录与 GitHub 仓库入口。
+左侧输入链接，右侧查看任务和日志，底部统一控制下载、保存目录、登录和更新。
 
 <p align="center">
   <img src="docs/images/gui-preview.png" width="900" alt="钉钉回放下载器界面预览">
@@ -346,7 +352,7 @@ ffmpeg.exe
 
 软件启动后会在后台检查 GitHub Release，也可以点击底部“检查更新”。发现新版时会先展示版本、文件类型和大小，用户确认后才下载；下载完成必须通过 SHA-256 校验。下载任务进行中不会启动更新。安装版由安装程序更新；绿色版由独立进程等待主程序退出，先预备全部新文件和旧文件备份，再原子替换，失败会自动回滚。`video`、`.goDingtalkConfig` 和其它用户文件不会被更新包删除。
 
-授权凭据保存在当前 Windows 用户目录 `%LOCALAPPDATA%\DingTalkDownloader\license.dat`，与程序版本号和安装目录无关。文件使用 Windows DPAPI，并将机器指纹作为附加绑定；复制到另一台电脑不能直接使用。在线成功校验后会保存本地租约：24 小时内不重复联网，网络异常时最多离线 30 天；服务器撤销、过期或设备超限会在下一次在线校验时生效。覆盖安装、安装版升级、绿色版更新都不会删除该文件，因此正常升级后无需重新输入订单号；只有主动删除这个文件才会回到“未激活”状态。客户端逻辑仍可能被高级用户修改，真正的设备上限由服务器端校验保障。
+授权凭据保存在当前 Windows 用户目录 `%LOCALAPPDATA%\DingTalkDownloader\license.dat`，与程序版本号和安装目录无关。文件使用 Windows DPAPI，并将机器指纹作为附加绑定；复制到另一台电脑不能直接使用。在线成功校验后会保存本地租约：24 小时内不重复联网，网络异常时最多离线 30 天；服务器撤销、过期或设备超限会在下一次在线校验时生效。覆盖安装、安装版升级、绿色版更新都不会删除该文件，因此正常升级后无需重新输入激活码；只有主动删除这个文件才会回到“未激活”状态。客户端逻辑仍可能被高级用户修改，真正的设备上限由服务器端校验保障。
 
 登录只证明当前账号的访问能力，不会提升群成员权限。会话保存在 `%LOCALAPPDATA%\DingTalkDownloader\.goDingtalkConfig\`，不会自动上传 GitHub 或发送给项目作者。旧版程序目录中的 `.goDingtalkConfig\` 只在目标文件不存在时复制一次，不会被自动删除。不要公开 `cookies.json`、浏览器 Cookie 导出文件、二维码截图中的私密链接或带令牌的日志。
 

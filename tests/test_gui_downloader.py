@@ -25,6 +25,17 @@ class GuiDownloaderTests(unittest.TestCase):
         with mock.patch.object(license_client, "activate", side_effect=OSError("private order")):
             self.assertEqual(gui._activate_download_client("test-order"), (False, "授权激活发生错误，请稍后重试。"))
 
+    def test_activate_download_client_uses_activation_code_language(self):
+        import license_client
+
+        with mock.patch.object(
+            license_client,
+            "activate",
+            return_value=(False, "未找到此订单授权，请联系卖家核对完整订单号并入库"),
+        ):
+            result = gui._activate_download_client("test-code")
+        self.assertEqual(result, (False, "激活码无效或尚未开通，请核对激活码或联系卖家。"))
+
     def test_authorize_download_client_returns_license_result(self):
         import license_client
 
