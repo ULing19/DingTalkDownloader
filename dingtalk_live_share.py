@@ -34,8 +34,16 @@ class LiveShareCancelled(LiveShareError):
     pass
 
 
+class LiveShareResolutionError(LiveShareError):
+    """Source lookup was inconclusive; a compatible resolver may be tried."""
+
+
 class LiveShareSessionExpired(LiveShareError):
     """Registration rejected; public shares can still verify viewing passwords."""
+
+
+class LiveShareUnavailable(LiveShareError):
+    """DingTalk denied access or reported the replay as unavailable."""
 
 
 @dataclass(frozen=True)
@@ -245,7 +253,7 @@ def fetch_complete_playlist(url: str, *, opener=None, stop_event=None) -> tuple[
 
 def _parse_room_info(payload: object, room_id: str, live_uuid: str = "") -> LiveShareMedia:
     if not isinstance(payload, dict):
-        raise LiveShareError("钉钉返回的直播信息格式无效")
+        raise LiveShareResolutionError("钉钉返回的直播信息格式无效")
     code = str(payload.get("code") or "0")
     if code == "19116":
         raise ViewingPasswordRequired("该回放需要 6 位观看密码")
@@ -262,22 +270,25 @@ def _parse_room_info(payload: object, room_id: str, live_uuid: str = "") -> Live
         "19103": "该分享仅支持在钉钉客户端内观看",
     }
     if code != "0":
-        raise LiveShareError(errors.get(code, "钉钉拒绝了分享链接请求，请确认链接和观看权限"))
+        raise LiveShareUnavailable(errors.get(code, "钉钉拒绝了分享链接请求，请确认链接和观看权限"))
     details = payload.get("liveDetails")
     if not isinstance(details, list) or not details:
-        raise LiveShareError("直播间尚未提供可下载的回放")
+        raise LiveShareUnavailable("直播间尚未提供可下载的回放")
     models = [item.get("openLiveDetailModel") for item in details if isinstance(item, dict)]
     models = [item for item in models if isinstance(item, dict)]
     if live_uuid:
         models = [item for item in models if item.get("uuid") == live_uuid]
     # Like the official page, a room-only share points at its first live detail.
     if not models:
-        raise LiveShareError("未找到分享链接对应的回放，请重新复制链接")
+        raise LiveShareUnavailable("未找到分享链接对应的回放，请重新复制链接")
     model = models[0]
     uuid = str(model.get("uuid") or "")
     if not _ID.fullmatch(uuid):
         raise LiveShareError("回放缺少有效的标识，暂时无法下载")
-    playback = _https_media_url(str(model.get("playbackUrl") or ""))
+    try:
+        playback = _https_media_url(str(model.get("playbackUrl") or ""))
+    except LiveShareError as exc:
+        raise LiveShareResolutionError(str(exc)) from None
     title = extract_replay_title(model) or "直播回放"
     if re.search(r"https?://", title, re.I):
         title = "直播回放"
@@ -325,10 +336,14 @@ def fetch_live_share_info(room_id: str, live_uuid: str, password: str,
             raise LiveShareError("钉钉返回的直播信息过大")
         payload = json.loads(raw)
     except HTTPError as exc:
-        exc.close()
-        raise LiveShareError("钉钉分享验证暂时失败，请检查网络或重新登录") from None
+        with exc:
+            if exc.code in (401, 403):
+                raise LiveShareUnavailable("钉钉未授权当前账号访问此回放") from None
+            if exc.code == 429:
+                raise LiveShareUnavailable("钉钉暂时限制回放请求，请稍后重试") from None
+            raise LiveShareResolutionError("钉钉分享验证暂时失败，请检查网络或重新登录") from None
     except (OSError, URLError, ValueError):
-        raise LiveShareError("无法读取钉钉分享验证结果，请检查网络后重试") from None
+        raise LiveShareResolutionError("无法读取钉钉分享验证结果，请检查网络后重试") from None
     finally:
         password = ""
         params.clear()
@@ -340,7 +355,7 @@ def _authenticated_room_info(room_id: str, live_uuid: str, password: str,
                              cookies: Mapping[str, str], *, websocket_factory=None) -> LiveShareMedia:
     from dingtalk_rpc import (
         LWP_URL, PC_USER_AGENT, _websocket_factory, _registration_payload,
-        _receive_for_mid, _response_body, _decode_message, _message_mid,
+        _response_body, _decode_message, _message_mid,
         _status_code, DingTalkRpcError,
     )
 
@@ -365,7 +380,7 @@ def _authenticated_room_info(room_id: str, live_uuid: str, password: str,
                 raise LiveShareSessionExpired("保存的钉钉登录会话已失效")
             break
         else:
-            raise LiveShareError("钉钉登录验证响应超时")
+            raise LiveShareResolutionError("钉钉登录验证响应超时")
         socket.send(json.dumps({
             "lwp": "/r/Adaptor/LiveRoom/getLiveRoomInfo",
             "headers": {"mid": "5102001 0"}, "body": [params],
@@ -381,13 +396,13 @@ def _authenticated_room_info(room_id: str, live_uuid: str, password: str,
             if str(payload.get("code") or "0") == "0" and status not in {0, 200}:
                 payload = {"code": str(status)}
             return _parse_room_info(payload, room_id, live_uuid)
-        raise LiveShareError("钉钉分享验证响应超时")
+        raise LiveShareResolutionError("钉钉分享验证响应超时")
     except LiveShareError:
         raise
     except DingTalkRpcError:
-        raise LiveShareError("无法读取钉钉分享信息，请检查网络和软件登录状态") from None
+        raise LiveShareResolutionError("无法读取钉钉分享信息，请检查网络和软件登录状态") from None
     except Exception:
-        raise LiveShareError("无法连接钉钉分享验证服务，请检查网络后重试") from None
+        raise LiveShareResolutionError("无法连接钉钉分享验证服务，请检查网络后重试") from None
     finally:
         password = ""
         params.clear()

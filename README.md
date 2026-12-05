@@ -9,26 +9,32 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_Setup.exe">下载 64 位安装版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.31/DingTalkDownloader_1.3.31_Setup.exe">下载 64 位安装版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_Portable.zip">下载 64 位绿色版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.31/DingTalkDownloader_1.3.31_Portable.zip">下载 64 位绿色版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_x86_Setup.exe">32 位实验安装版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.31/DingTalkDownloader_1.3.31_x86_Setup.exe">32 位实验安装版</a>
   ·
-  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.30/DingTalkDownloader_1.3.30_x86_Portable.zip">32 位实验绿色版</a>
+  <a href="https://github.com/ULing19/DingTalkDownloader/releases/download/v1.3.31/DingTalkDownloader_1.3.31_x86_Portable.zip">32 位实验绿色版</a>
   ·
   <a href="https://m.tb.cn/h.8FqsHCP?tk=wj9xTlzLKNU">闲鱼店铺</a>
   ·
   <a href="https://github.com/ULing19/DingTalkDownloader/issues">问题反馈</a>
 </p>
 
-**当前版本：1.3.30**　|　QQ群：**1103756143**　|　[全部版本](https://github.com/ULing19/DingTalkDownloader/releases)
+**当前版本：1.3.31**　|　QQ群：**1103756143**　|　[全部版本](https://github.com/ULing19/DingTalkDownloader/releases)
 
 > 公开发行版均需要有效的激活码授权后才能下载；一个激活码最多绑定两台设备。旧版无授权发行包已从 Releases 撤下，请使用当前版本。
 
 ## 项目介绍
 
 本项目把钉钉内容整理、链接解析、下载和文件检查放在一个图形界面中。支持单条链接，也支持导入多条任务；群回放、闪记、群文件/钉盘会按链接类型交给对应引擎处理。
+
+### 1.3.31 长回放音视频完整性修复
+
+- 基于当前账号已授权的钉钉播放列表逐段下载。分片授权失效时重新取得同一回放的播放授权，保留已下载分片，只补未完成的部分；持续拒绝或明确限流时停止并提示。
+- 合并时保留源时间轴，并校验音频、视频是否都达到播放列表时长；缺轨、缺段或轨道明显提前结束时，不会保存为已完成的视频。
+- 32 位版读取大 MP4 的轨道信息时不再把整个文件映射到内存。原来下载不完整的文件不会被自动修补或覆盖，请用原链接重新下载。
 
 ### 1.3.30 界面入口与激活流程调整
 
@@ -98,14 +104,14 @@
 - 授权网站临时不可达时，同一台已绑定电脑可离线继续使用最多 30 天。
 - 服务器撤销、过期或设备超限会在下一次在线校验时停止下载；离线租约期间不主动联网探测，复制授权文件到其他电脑仍不能使用。
 
-- 群直播回放优先使用 GoDingtalk 获取完整回放，MediaGo 用作兼容回退；FFmpeg 负责媒体合并。
+- 群直播回放优先使用钉钉已授权的播放列表；GoDingtalk、MediaGo 提供兼容解析，FFmpeg 负责媒体合并。
 - 可选择任务、保存目录、分片线程数和同时下载数量；同名文件会自动编号，避免覆盖。
 - 下载后检查音视频轨道和时间轴；支持安装版、绿色版和版本更新。
 - 可选为文件名添加任务序号和回放日期；日期取回放上传/创建时间或标题日期，不使用下载当天日期。
 - 每个激活码最多绑定两台设备；授权文件绑定当前 Windows 用户与机器，正常升级后激活状态保留。
 - 首次激活或定期刷新需要联网；同机授权后 24 小时内不会重复请求授权站点，授权站点临时不可达时可离线使用最多 30 天。
 
-64 位版本为普通 Windows 用户推荐版本；32 位版本为实验版，尚未在真实 32 位 Windows 设备完成全链路验证。
+64 位版本适用于大多数 Windows 电脑。32 位版本仍为实验版，尚未在原生 32 位 Windows 上完成全链路验证；使用 32 位版的用户请手动下载对应的 `_x86` 安装版或绿色版，勿使用软件内的更新入口切换版本。
 
 ## 下载与交流
 
@@ -128,7 +134,7 @@
 - 识别不同格式的 URL，并把它们分发给对应引擎；
 - 复用本机登录态完成权限校验，不保存密码，也不绕过权限；
 - 群回放优先保留完整 HLS 播放列表，再由 FFmpeg 按原时间轴合并；
-- 下载后检查 MP4 音视频轨的起止时间，对明显不完整的结果给出提示；
+- 保存回放前检查 MP4 音视频轨的起止时间；有完整播放列表时，对照列表时长分别检查两条轨；
 - 对普通文件保留原始扩展名，不把文档强制转换成视频；
 - 将解析、下载、转换和日志展示放到图形界面中；
 - 在不同链接生成同名文件时自动编号，避免覆盖已有结果；
@@ -216,9 +222,9 @@
 
 1. 用户在钉钉完成登录，程序复用本机授权状态检查访问权限。
 2. GUI 读取粘贴文本、文本文件或二维码中的 URL，并做基本格式校验。
-3. MediaGo 解析群回放、闪记或钉盘媒体；群回放优先返回包含全部标签的原始 HLS 播放列表。
-4. FFmpeg 保留钉钉源 PTS、统一从零起算并映射首个音视频轨；群直播优先由 GoDingtalk 获取完整源，MediaGo 作为兼容回退。
-5. MP4 完成后读取容器轨道时间轴，检查音视频起点和结束时间是否明显失衡。
+3. 群回放优先解析已授权的钉钉播放列表，下载并检查分片；闪记和钉盘媒体由 MediaGo 解析。
+4. FFmpeg 保留源时间戳和音视频相对时间，在需要时分段合并。已取得的播放源缺段或明确拒绝访问时，不转入其他引擎。
+5. 保存回放前核对音、视频两条轨的时间轴；兼容引擎无法对照完整播放列表时，会提示手动检查播放时长。
 6. 任务列表更新进度和日志，输出文件按标题生成；如果标题重复则追加 `(1)`、`(2)` 等编号。
 
 ### 已打开群回放链接采集

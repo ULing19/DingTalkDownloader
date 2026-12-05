@@ -3,7 +3,7 @@
 """
 钉钉媒体批量下载器 - 图形界面
 支持：群直播回放、钉钉闪记、钉盘/群文件，以及文本/二维码批量导入。
-群直播优先通过 GoDingtalk 获取完整回放源，MediaGo 作为兼容回退；闪记和钉盘/群文件继续使用 MediaGo。
+群直播优先使用已授权的钉钉播放列表；闪记和钉盘/群文件继续使用 MediaGo。
 """
 
 from __future__ import annotations
@@ -45,10 +45,12 @@ from dingtalk_media import (
     find_mediago,
     media_av_sync_warning,
     safe_output_stem,
+    validate_replay_timeline,
 )
 from dingtalk_docs import DocumentBrowser, DocumentError, save_document_text
 from dingtalk_live_share import (
-    LiveShareCancelled, LiveShareError, resolve_live_share, validate_viewing_password,
+    LiveShareCancelled, LiveShareError, LiveShareResolutionError, expand_live_share,
+    fetch_live_share_info, is_live_share_url, resolve_live_share, validate_viewing_password,
 )
 from qr_support import qr_recovery_variants
 from dingtalk_rpc import (
@@ -959,9 +961,7 @@ class DownloadWorker(threading.Thread):
         self.replay_metadata = replay_metadata or {}
         self._title_lock = threading.Lock()
         self._group_titles: Dict[str, Future] = {}
-        # GoDingtalk 的群直播分片请求在并发过高时容易出现
-        # ``context deadline exceeded``，尤其是较长回放。把引擎并发和
-        # 视频任务并发分开：多个视频仍可并行，但单个回放使用保守并发。
+        # 多个视频可并行，但限制单个回放的并发分片数，减少超时和限流。
         self.live_thread_count = max(1, min(4, int(thread_count or 1)))
         self.godingtalk_http_timeout = 300
         self.godingtalk_max_attempts = 3
@@ -1190,14 +1190,20 @@ class DownloadWorker(threading.Thread):
             return ok, title, message, ok and bool(message)
 
         if task.kind == KIND_LIVE:
+            official_lookup_error = ""
+            if self.ffmpeg is not None and self.ffmpeg.is_file():
+                try:
+                    ok, title, message = self._run_live_share(index, task, allow_legacy_resolver=True)
+                    return ok, title, message, ok and bool(message)
+                except LiveShareResolutionError as exc:
+                    official_lookup_error = str(exc)
+            if self.stop_event.is_set():
+                return False, "", "已取消", False
             godingtalk_error = ""
             if self.godingtalk is not None and self.godingtalk.is_file():
-                # 群直播优先走 GoDingtalk：它能读取完整分片列表并保留钉钉
-                # 返回的标题，避免 MediaGo 只拿到短 HLS 播放列表。
                 ok, title, godingtalk_error = self._run_godingtalk(index, task)
                 if ok:
-                    warning = bool(godingtalk_error and godingtalk_error.startswith("已保存，但检测到"))
-                    return True, title, godingtalk_error, warning
+                    return True, title, godingtalk_error, bool(godingtalk_error)
 
                 if any(marker in godingtalk_error for marker in ("19116", "19117", "观看密码")):
                     ok, title, message = self._run_live_share(index, task)
@@ -1227,7 +1233,7 @@ class DownloadWorker(threading.Thread):
                     return False, title, f"完整引擎：{godingtalk_error}；兼容引擎：{media_error}", False
                 return False, title, media_error, False
 
-            return False, "", godingtalk_error or "未找到可用的群回放下载引擎", False
+            return False, "", godingtalk_error or official_lookup_error or "未找到可用的群回放下载引擎", False
 
         return False, "", "该钉钉链接暂不支持", False
 
@@ -1253,20 +1259,48 @@ class DownloadWorker(threading.Thread):
         finally:
             self._password_lock.release()
 
-    def _run_live_share(self, index: int, task: TaskItem):
+    def _run_live_share(self, index: int, task: TaskItem, *, allow_legacy_resolver: bool = False):
         from dingtalk_media import _load_flat_cookies
 
+        password = ""
+        may_use_legacy = False
+
+        def request_password(message):
+            nonlocal password
+            value = self._request_viewing_password(index, message)
+            password = value or ""
+            return value
+
         try:
+            replay_url = task.url
+            if task.kind == KIND_LIVE:
+                # Use the already-recognized room/UUID for older DingTalk URL
+                # aliases, without sending the input URL or its extra fields.
+                source = urlparse(task.url)
+                query = parse_qs(source.query)
+                room, uuid = (query.get("roomId") or [""])[0], (query.get("liveUuid") or [""])[0]
+                replay_url = "https://n.dingtalk.com/dingding/live-room/index.html?" + urlencode(
+                    {"roomId": room, "liveUuid": uuid},
+                )
+                if not uuid or not is_live_share_url(replay_url, include_complete=True):
+                    raise LiveShareError("回放链接缺少有效直播间或回放标识")
             cookies = _load_flat_cookies(self.cookies) if self.cookies.exists() else {}
-            media = resolve_live_share(
-                task.url, cookies,
-                password_prompt=lambda message: self._request_viewing_password(index, message),
-                stop_event=self.stop_event,
-            )
+            try:
+                media = resolve_live_share(
+                    replay_url, cookies, password_prompt=request_password, stop_event=self.stop_event,
+                )
+            except LiveShareResolutionError:
+                may_use_legacy = allow_legacy_resolver and not password
+                raise
+
+            def refresh_media():
+                room_id, live_uuid = expand_live_share(media.canonical_url, stop_event=self.stop_event)
+                return fetch_live_share_info(room_id, live_uuid, password, cookies)
+
             # Short/password shares may resolve to a replay with a newer group
             # name than the room's original title. Use the same naming path.
             naming_warning = ""
-            if classify_dingtalk_url(media.canonical_url).kind == KIND_LIVE:
+            if task.kind == KIND_LIVE_SHARE and classify_dingtalk_url(media.canonical_url).kind == KIND_LIVE:
                 resolved_task = make_task_item(
                     media.canonical_url, task.index, task.group_name,
                     task.replay_title, task.replay_timestamp,
@@ -1279,23 +1313,31 @@ class DownloadWorker(threading.Thread):
                     task.replay_title_verified = resolved_task.replay_title_verified
                 if not self.cookies.is_file():
                     naming_warning = "未登录群列表，已使用分享详情标题或已有名称"
-            self.emit("task_update", index=index, title=media.title, message="分享验证成功，正在下载回放…")
+            self.emit("task_update", index=index, title=task.replay_title or media.title, message="已取得播放授权，正在读取回放分片…")
             title, output = download_authorized_live(
                 media, self.ffmpeg or Path("__missing_ffmpeg__"), self.save_dir,
                 self.stop_event,
                 lambda status, progress, message: self.emit(
                     "task_update", index=index, status=status, progress=progress, message=message,
                 ),
+                refresh_media=refresh_media,
+                segment_workers=self.live_thread_count,
             )
             output = self._apply_group_name(output, task, title)
             warning = media_av_sync_warning(output, require_av=True)
             return True, title, "；".join(part for part in (warning, naming_warning) if part)
         except LiveShareCancelled:
             raise
+        except LiveShareResolutionError as exc:
+            if may_use_legacy:
+                raise
+            return False, "", str(exc)
         except (LiveShareError, MediaDownloadError) as exc:
             return False, "", str(exc)
         except Exception:
-            return False, "", "分享回放下载失败，请检查网络后重试"
+            return False, "", "回放下载失败，请检查网络后重试"
+        finally:
+            password = ""
 
     def _run_alidocs(self, index: int, task: TaskItem):
         try:
@@ -1478,17 +1520,16 @@ class DownloadWorker(threading.Thread):
             shutil.move(str(source), str(destination))
         return destination
 
+    @staticmethod
+    def _godingtalk_outputs(staging_dir: Path) -> List[Path]:
+        return sorted(path for path in staging_dir.rglob("*") if path.suffix.lower() == ".mp4" and path.is_file())
+
     def _promote_godingtalk_outputs(
         self, staging_dir: Path, task: Optional[TaskItem] = None, title: str = ""
     ) -> List[Path]:
         """Move one GoDingtalk result out of its private staging directory."""
-        outputs = [
-            path
-            for path in staging_dir.rglob("*")
-            if path.is_file() and not path.name.endswith(".part")
-        ]
         moved: List[Path] = []
-        for source in sorted(outputs):
+        for source in self._godingtalk_outputs(staging_dir):
             # Reserve and move while holding the worker-wide lock. Parallel
             # GoDingtalk processes must not select the same ``title.mp4``.
             with self._output_lock:
@@ -1654,7 +1695,14 @@ class DownloadWorker(threading.Thread):
                 incomplete = progress_seen and progress_total > 0 and progress_completed < progress_total
                 if code == 0 and not incomplete:
                     try:
+                        outputs = self._godingtalk_outputs(staging_dir)
+                        if not outputs:
+                            return False, title, "下载引擎未生成可校验的 MP4"
+                        for output in outputs:
+                            validate_replay_timeline(output)
                         moved = self._promote_godingtalk_outputs(staging_dir, task, title)
+                    except MediaDownloadError as exc:
+                        return False, title, str(exc)
                     except OSError:
                         cleanup_staging = False
                         return (
@@ -1662,15 +1710,9 @@ class DownloadWorker(threading.Thread):
                             title,
                             f"保存下载文件失败，未搬出的文件保留在：{staging_dir}",
                         )
-                    if not moved:
-                        attempt_err = "下载引擎未生成输出文件"
-                    else:
-                        warnings = [
-                            warning
-                            for output in moved
-                            if (warning := media_av_sync_warning(output, require_av=True))
-                        ]
-                        return True, title, warnings[0] if warnings else ""
+                    if moved:
+                        return True, title, "已保存，但兼容引擎无法核对完整播放列表，请按钉钉原播放时长确认"
+                    attempt_err = "下载引擎未生成输出文件"
                 elif incomplete:
                     attempt_err = f"分片下载不完整（{progress_completed}/{progress_total}）"
 
@@ -3068,8 +3110,8 @@ def build_gui():
                 missing.append("MediaGo（闪记/群文件解析）")
             if not ffmpeg_ready:
                 missing.append("FFmpeg（媒体下载与合并）")
-        if has_live and not godingtalk_ready and not (mediago_ready and ffmpeg_ready):
-            missing.append("GoDingtalk，或 MediaGo + FFmpeg（群回放）")
+        if has_live and not godingtalk_ready and not ffmpeg_ready:
+            missing.append("FFmpeg 或 GoDingtalk（群回放）")
         if missing:
             messagebox.showerror(
                 "缺少下载引擎",

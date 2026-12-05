@@ -358,7 +358,7 @@ class LiveShareTests(unittest.TestCase):
             existing = Path(root) / "示例课程.mp4"
             existing.write_bytes(b"existing-video")
             authorized = share._parse_room_info(room_payload(), "sampleRoom")
-            def fake_download(private, ffmpeg, staging, *args):
+            def fake_download(private, ffmpeg, staging, *args, **kwargs):
                 output = staging / "short.mp4"
                 output.write_bytes(b"short")
                 return output
@@ -378,6 +378,52 @@ class LiveShareTests(unittest.TestCase):
                 self.assertFalse(worker._run_one(0, task)[0])
             protected.assert_called_once_with(0, task)
             legacy.assert_not_called()
+
+    def test_complete_link_denial_or_incomplete_download_never_selects_another_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = self.worker(root)
+            worker.ffmpeg.touch()
+            worker.godingtalk = Path(root) / "go.exe"
+            worker.godingtalk.touch()
+            task = gui.make_task_item(ROOM + "&liveUuid=sampleUuid", 0)
+            authorized = share._parse_room_info(room_payload(), "sampleRoom")
+            with mock.patch.object(worker, "_run_godingtalk") as go, mock.patch.object(worker, "_run_mediago") as fallback:
+                with mock.patch.object(gui, "resolve_live_share", side_effect=share.LiveShareUnavailable("没有观看权限")):
+                    ok, _, message, _ = worker._run_one(0, task)
+                    self.assertFalse(ok)
+                    self.assertIn("没有观看权限", message)
+                with mock.patch.object(gui, "resolve_live_share", return_value=authorized), mock.patch.object(
+                    gui, "download_authorized_live", side_effect=media.MediaDownloadError("分片不完整")
+                ):
+                    self.assertEqual(worker._run_one(0, task), (False, "", "分片不完整", False))
+                go.assert_not_called()
+                fallback.assert_not_called()
+
+    def test_complete_link_refresh_reuses_the_password_and_exact_resolved_replay(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker = self.worker(root)
+            worker.ffmpeg.touch()
+            task = gui.make_task_item(ROOM + "&liveUuid=sampleUuid", 0)
+            authorized = share._parse_room_info(room_payload(), "sampleRoom")
+
+            def resolve(url, cookies, *, password_prompt, **kwargs):
+                self.assertEqual(url, authorized.canonical_url)
+                self.assertEqual(password_prompt("需要密码"), "test12")
+                return authorized
+
+            output = Path(root) / "video.mp4"
+
+            def download(*args, refresh_media, **kwargs):
+                self.assertIs(refresh_media(), authorized)
+                return authorized.title, output
+
+            with mock.patch.object(worker, "_request_viewing_password", return_value="test12"), mock.patch.object(
+                gui, "resolve_live_share", side_effect=resolve,
+            ), mock.patch.object(gui, "fetch_live_share_info", return_value=authorized) as fetch, mock.patch.object(
+                gui, "download_authorized_live", side_effect=download,
+            ), mock.patch.object(gui, "media_av_sync_warning", return_value=""):
+                self.assertTrue(worker._run_one(0, task)[0])
+                fetch.assert_called_once_with("sampleRoom", "sampleUuid", "test12", {})
 
 
 if __name__ == "__main__":

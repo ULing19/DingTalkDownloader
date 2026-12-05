@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import gui_downloader as gui
-from dingtalk_live_share import LiveShareMedia
+from dingtalk_live_share import LiveShareMedia, LiveShareResolutionError
 from dingtalk_rpc import DingTalkRpcError, RpcReplayRecord
 
 
@@ -226,6 +226,7 @@ class ReplayNamingTests(unittest.TestCase):
             return "开播时的旧名称", original
 
         with mock.patch.object(gui, "list_live_records", return_value=[self.record("群内:新名称（第二讲）")]), \
+                mock.patch.object(gui, "resolve_live_share", side_effect=LiveShareResolutionError("synthetic")), \
                 mock.patch.object(gui, "download_resolved", side_effect=synthetic_download), \
                 mock.patch.object(gui, "media_av_sync_warning", return_value=""):
             ok, _, message, needs_check = worker._run_task(0, task)
@@ -251,7 +252,7 @@ class ReplayNamingTests(unittest.TestCase):
         worker.save_dir.mkdir()
         original = worker.save_dir / "share-original.mp4"
 
-        def synthetic_download(resolved, *args):
+        def synthetic_download(resolved, *args, **kwargs):
             self.assertIs(resolved, media)
             original.write_bytes(b"synthetic authorized share payload")
             return media.title, original
@@ -295,7 +296,7 @@ class ReplayNamingTests(unittest.TestCase):
         worker.save_dir.mkdir()
         original = worker.save_dir / "share-original.mp4"
 
-        def synthetic_download(*args):
+        def synthetic_download(*args, **kwargs):
             original.write_bytes(b"synthetic authorized share payload")
             return media.title, original
 

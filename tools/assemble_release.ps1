@@ -2,13 +2,14 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$RootDir,
-    [string]$Version = '1.3.30'
+    [string]$Version = '1.3.31',
+    [string]$GuiExe
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($RootDir).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $release = Join-Path $root "dist\DingTalkDownloader_$Version"
-$stage = Join-Path $root 'build\portable_payload'
+$stage = Join-Path $root "build\portable_payload_$Version"
 $releasePrefix = $root + [IO.Path]::DirectorySeparatorChar
 foreach ($target in @($release, $stage)) {
     $full = [IO.Path]::GetFullPath($target)
@@ -17,7 +18,8 @@ foreach ($target in @($release, $stage)) {
     }
 }
 
-$guiExe = Join-Path $root 'dist\DingTalkDownloader.exe'
+if (-not $GuiExe) { $GuiExe = Join-Path $root 'dist\DingTalkDownloader.exe' }
+$guiExe = [IO.Path]::GetFullPath($GuiExe)
 $goDingtalk = Join-Path $root 'GoDingtalk_v2.5.2_windows_amd64.exe'
 $ffmpeg = Join-Path $root 'ffmpeg.exe'
 if (-not (Test-Path -LiteralPath $ffmpeg -PathType Leaf)) {

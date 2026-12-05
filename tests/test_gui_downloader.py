@@ -504,7 +504,7 @@ class GuiDownloaderTests(unittest.TestCase):
 
             self.assertEqual(destination.name, "资料.pdf.mp4")
 
-    def test_worker_routes_live_to_godingtalk_first_and_media_tasks_to_mediago(self):
+    def test_worker_routes_live_to_authorized_source_and_media_tasks_to_mediago(self):
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
             godingtalk = root_path / "GoDingtalk.exe"
@@ -533,15 +533,16 @@ class GuiDownloaderTests(unittest.TestCase):
                 1,
             )
             with mock.patch.object(
-                worker, "_run_godingtalk", return_value=(True, "fallback", "")
+                worker, "_run_live_share", return_value=(True, "authorized", "")
             ) as run_live, mock.patch.object(
                 worker, "_run_mediago", return_value=(True, "media", "")
-            ) as run_media:
+            ) as run_media, mock.patch.object(worker, "_run_godingtalk") as fallback:
                 self.assertTrue(worker._run_one(0, live)[0])
                 self.assertTrue(worker._run_one(1, shanji)[0])
             self.assertEqual(run_media.call_count, 1)
             run_media.assert_any_call(1, shanji)
-            run_live.assert_called_once_with(0, live)
+            run_live.assert_called_once_with(0, live, allow_legacy_resolver=True)
+            fallback.assert_not_called()
 
     def test_live_falls_back_to_mediago_only_after_godingtalk_failure(self):
         with tempfile.TemporaryDirectory() as root:
@@ -566,7 +567,7 @@ class GuiDownloaderTests(unittest.TestCase):
                 "https://n.dingtalk.com/dingding/live-room/index.html?roomId=r&liveUuid=u",
                 0,
             )
-            with mock.patch.object(
+            with mock.patch.object(gui, "resolve_live_share", side_effect=gui.LiveShareResolutionError("解析失败")), mock.patch.object(
                 worker, "_run_godingtalk", return_value=(False, "", "完整源失败")
             ) as run_live, mock.patch.object(
                 worker, "_run_mediago", return_value=(True, "兼容结果", "")
@@ -604,7 +605,7 @@ class GuiDownloaderTests(unittest.TestCase):
                 stop_event=threading.Event(),
             )
 
-            with mock.patch.object(
+            with mock.patch.object(gui, "resolve_live_share", side_effect=gui.LiveShareResolutionError("解析失败")), mock.patch.object(
                 worker, "_run_godingtalk", return_value=(True, "完整结果", "")
             ):
                 worker.run()
@@ -730,7 +731,7 @@ class GuiDownloaderTests(unittest.TestCase):
             with mock.patch.object(
                 gui.subprocess, "Popen", side_effect=fake_popen
             ), mock.patch.object(
-                gui, "media_av_sync_warning", return_value=""
+                gui, "validate_replay_timeline"
             ) as sync_check:
                 self.assertEqual(worker._run_godingtalk(0, "https://example.test/one")[0], True)
                 self.assertEqual(worker._run_godingtalk(1, "https://example.test/two")[0], True)
@@ -797,7 +798,9 @@ class GuiDownloaderTests(unittest.TestCase):
 
             with mock.patch.object(
                 gui.subprocess, "Popen", side_effect=fake_popen
-            ), mock.patch.object(gui.shutil, "move", side_effect=fail_second_move):
+            ), mock.patch.object(gui.shutil, "move", side_effect=fail_second_move), mock.patch.object(
+                gui, "validate_replay_timeline"
+            ):
                 ok, title, message = worker._run_godingtalk(
                     0,
                     "https://example.test/move-failure",
@@ -813,12 +816,14 @@ class GuiDownloaderTests(unittest.TestCase):
             self.assertEqual((staging / "b.mp4").read_bytes(), b"second")
             self.assertEqual((root_path / "out" / "a.mp4").read_bytes(), b"first")
 
-    def test_godingtalk_rejects_partial_output_after_nonzero_exit(self):
+    def test_godingtalk_rejects_partial_output_even_after_zero_exit(self):
         class FakeProcess:
+            exit_code = 0
+
             def __init__(self, output_dir):
                 Path(output_dir, "partial.mp4").write_bytes(b"partial")
                 self.stdout = StringIO("标题: 转换失败测试\n下载成功\n转换失败\n")
-                self.returncode = 1
+                self.returncode = self.exit_code
 
             def poll(self):
                 return self.returncode
@@ -852,16 +857,16 @@ class GuiDownloaderTests(unittest.TestCase):
                 return FakeProcess(command[command.index("-saveDir") + 1])
 
             with mock.patch.object(gui.subprocess, "Popen", side_effect=fake_popen):
-                ok, title, message = worker._run_godingtalk(
-                    0,
-                    "https://example.test/conversion-failure",
-                )
-
-            self.assertFalse(ok)
-            self.assertEqual(title, "转换失败测试")
-            self.assertIn("转换失败", message)
-            self.assertEqual(list((root_path / "out").glob("*.mp4")), [])
-            self.assertEqual(list((root_path / "out").glob(".dingtalk-task-*")), [])
+                for exit_code in (0, 1):
+                    with self.subTest(exit_code=exit_code):
+                        worker.godingtalk_max_attempts = 1
+                        FakeProcess.exit_code = exit_code
+                        ok, title, message = worker._run_godingtalk(0, "https://example.test/conversion-failure")
+                        self.assertFalse(ok)
+                        self.assertEqual(title, "转换失败测试")
+                        self.assertIn("音视频轨道" if exit_code == 0 else "转换失败", message)
+                        self.assertEqual(list((root_path / "out").glob("*.mp4")), [])
+                        self.assertEqual(list((root_path / "out").glob(".dingtalk-task-*")), [])
 
     def test_mediago_propagates_timeline_warning(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1063,7 +1068,7 @@ class GuiDownloaderTests(unittest.TestCase):
                 return FakeProcess(command[command.index("-saveDir") + 1])
 
             with mock.patch.object(gui.subprocess, "Popen", side_effect=fake_popen), mock.patch.object(
-                gui, "media_av_sync_warning", return_value=""
+                gui, "validate_replay_timeline"
             ):
                 self.assertTrue(worker._run_godingtalk(0, task)[0])
             self.assertTrue((root_path / "out" / "群内课程标题.mp4").is_file())

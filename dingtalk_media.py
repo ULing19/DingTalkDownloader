@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import mmap
 import mimetypes
 import os
 import re
@@ -28,13 +27,17 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Callable, Dict, Iterator, Mapping, Optional, Sequence, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
 from urllib.request import Request, urlopen
 
-from dingtalk_live_share import LiveShareError, LiveShareMedia, fetch_complete_playlist, is_live_share_url
+from dingtalk_live_share import (
+    LiveShareError, LiveShareMedia, _https_media_url, fetch_complete_playlist, is_live_share_url,
+)
 from dingtalk_docs import normalize_document_url
+from dingtalk_replay_hls import parse_transport_stream_playlist, stage_replay_periods
+from updater import CURRENT_VERSION
 
 
 KIND_LIVE = "live"
@@ -48,7 +51,7 @@ _LIVE_LABEL = "群直播回放"
 _SHANJI_LABEL = "钉钉闪记"
 _YUNPAN_LABEL = "钉盘/群文件"
 _UNKNOWN_LABEL = "未知链接"
-_USER_AGENT = "DingTalkDownloader/1.3.30 (+https://github.com/ULing19/DingTalkDownloader)"
+_USER_AGENT = f"DingTalkDownloader/{CURRENT_VERSION} (+https://github.com/ULing19/DingTalkDownloader)"
 _COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$")
 _EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,12}$")
 _URL_RE = re.compile(r"https?://", re.I)
@@ -880,76 +883,82 @@ def _headers_for_request(candidate: _MediaCandidate, cookies: Mapping[str, str])
     return headers
 
 
+def _read_mp4_bytes(stream: BinaryIO, offset: int, size: int) -> bytes:
+    stream.seek(offset)
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError("truncated MP4 metadata")
+    return data
+
+
 def _iter_mp4_boxes(
-    mapped: mmap.mmap,
+    stream: BinaryIO,
     start: int,
     end: int,
 ) -> Iterator[Tuple[bytes, int, int]]:
     """Yield validated ``(type, payload_start, box_end)`` MP4 boxes."""
 
     cursor = max(0, start)
-    limit = min(len(mapped), end)
+    limit = end
     while cursor + 8 <= limit:
-        size = int.from_bytes(mapped[cursor : cursor + 4], "big")
-        box_type = bytes(mapped[cursor + 4 : cursor + 8])
+        header = _read_mp4_bytes(stream, cursor, 8)
+        size = int.from_bytes(header[:4], "big")
+        box_type = header[4:]
         header_size = 8
         if size == 1:
             if cursor + 16 > limit:
-                return
-            size = int.from_bytes(mapped[cursor + 8 : cursor + 16], "big")
+                raise ValueError("truncated MP4 box header")
+            size = int.from_bytes(_read_mp4_bytes(stream, cursor + 8, 8), "big")
             header_size = 16
         elif size == 0:
             size = limit - cursor
         box_end = cursor + size
         if size < header_size or box_end > limit:
-            return
+            raise ValueError("truncated or invalid MP4 box")
         yield box_type, cursor + header_size, box_end
         cursor = box_end
+    if cursor != limit:
+        raise ValueError("truncated MP4 box header")
 
 
-def _mp4_movie_timescale(mapped: mmap.mmap, moov_start: int, moov_end: int) -> int:
-    for box_type, payload_start, box_end in _iter_mp4_boxes(mapped, moov_start, moov_end):
+def _mp4_movie_timescale(stream: BinaryIO, moov_start: int, moov_end: int) -> int:
+    for box_type, payload_start, box_end in _iter_mp4_boxes(stream, moov_start, moov_end):
         if box_type != b"mvhd" or payload_start >= box_end:
             continue
-        version = mapped[payload_start]
+        version = _read_mp4_bytes(stream, payload_start, 1)[0]
         offset = 20 if version == 1 else 12
         if payload_start + offset + 4 <= box_end:
             return int.from_bytes(
-                mapped[payload_start + offset : payload_start + offset + 4],
+                _read_mp4_bytes(stream, payload_start + offset, 4),
                 "big",
             )
     return 0
 
 
 def _mp4_edit_start(
-    mapped: mmap.mmap,
+    stream: BinaryIO,
     edts_start: int,
     edts_end: int,
     movie_timescale: int,
 ) -> float:
     if movie_timescale <= 0:
         return 0.0
-    for box_type, payload_start, box_end in _iter_mp4_boxes(mapped, edts_start, edts_end):
+    for box_type, payload_start, box_end in _iter_mp4_boxes(stream, edts_start, edts_end):
         if box_type != b"elst" or payload_start + 8 > box_end:
             continue
-        version = mapped[payload_start]
-        entry_count = int.from_bytes(mapped[payload_start + 4 : payload_start + 8], "big")
+        header = _read_mp4_bytes(stream, payload_start, 8)
+        version = header[0]
+        entry_count = int.from_bytes(header[4:], "big")
         cursor = payload_start + 8
         entry_size = 20 if version == 1 else 12
         start_delay = 0.0
         for _ in range(entry_count):
             if cursor + entry_size > box_end:
                 break
-            if version == 1:
-                segment_duration = int.from_bytes(mapped[cursor : cursor + 8], "big")
-                media_time = int.from_bytes(
-                    mapped[cursor + 8 : cursor + 16], "big", signed=True
-                )
-            else:
-                segment_duration = int.from_bytes(mapped[cursor : cursor + 4], "big")
-                media_time = int.from_bytes(
-                    mapped[cursor + 4 : cursor + 8], "big", signed=True
-                )
+            width = 8 if version == 1 else 4
+            entry = _read_mp4_bytes(stream, cursor, 2 * width)
+            segment_duration = int.from_bytes(entry[:width], "big")
+            media_time = int.from_bytes(entry[width:], "big", signed=True)
             if media_time != -1:
                 break
             start_delay += segment_duration / movie_timescale
@@ -959,7 +968,7 @@ def _mp4_edit_start(
 
 
 def _mp4_track_timeline(
-    mapped: mmap.mmap,
+    stream: BinaryIO,
     track_start: int,
     track_end: int,
     movie_timescale: int,
@@ -968,48 +977,41 @@ def _mp4_track_timeline(
     media_duration = 0.0
     presentation_duration = 0.0
     start_delay = 0.0
-    for box_type, payload_start, box_end in _iter_mp4_boxes(mapped, track_start, track_end):
+    for box_type, payload_start, box_end in _iter_mp4_boxes(stream, track_start, track_end):
         if box_type == b"tkhd" and payload_start < box_end and movie_timescale > 0:
-            version = mapped[payload_start]
+            version = _read_mp4_bytes(stream, payload_start, 1)[0]
             offset = 28 if version == 1 else 20
             width = 8 if version == 1 else 4
             if payload_start + offset + width <= box_end:
                 raw_duration = int.from_bytes(
-                    mapped[payload_start + offset : payload_start + offset + width],
+                    _read_mp4_bytes(stream, payload_start + offset, width),
                     "big",
                 )
                 if raw_duration not in {(1 << (width * 8)) - 1, 0}:
                     presentation_duration = raw_duration / movie_timescale
         elif box_type == b"edts":
             start_delay = _mp4_edit_start(
-                mapped, payload_start, box_end, movie_timescale
+                stream, payload_start, box_end, movie_timescale
             )
         elif box_type == b"mdia":
             for media_type, media_start, media_end in _iter_mp4_boxes(
-                mapped, payload_start, box_end
+                stream, payload_start, box_end
             ):
                 if media_type == b"hdlr" and media_start + 12 <= media_end:
-                    handler = bytes(mapped[media_start + 8 : media_start + 12])
+                    handler = _read_mp4_bytes(stream, media_start + 8, 4)
                 elif media_type == b"mdhd" and media_start < media_end:
-                    version = mapped[media_start]
+                    version = _read_mp4_bytes(stream, media_start, 1)[0]
                     scale_offset = 20 if version == 1 else 12
                     duration_offset = 24 if version == 1 else 16
                     duration_width = 8 if version == 1 else 4
                     if media_start + duration_offset + duration_width > media_end:
                         continue
                     timescale = int.from_bytes(
-                        mapped[
-                            media_start + scale_offset : media_start + scale_offset + 4
-                        ],
+                        _read_mp4_bytes(stream, media_start + scale_offset, 4),
                         "big",
                     )
                     raw_duration = int.from_bytes(
-                        mapped[
-                            media_start
-                            + duration_offset : media_start
-                            + duration_offset
-                            + duration_width
-                        ],
+                        _read_mp4_bytes(stream, media_start + duration_offset, duration_width),
                         "big",
                     )
                     if (
@@ -1030,41 +1032,34 @@ def inspect_mp4_av_timeline(path: os.PathLike[str] | str) -> Optional[AVTimeline
 
     source = Path(path)
     try:
-        if source.suffix.lower() != ".mp4" or source.stat().st_size < 8:
+        if source.suffix.lower() != ".mp4":
             return None
         with open(source, "rb") as stream:
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-                tracks: Dict[bytes, Tuple[float, float]] = {}
-                for box_type, moov_start, moov_end in _iter_mp4_boxes(
-                    mapped, 0, len(mapped)
-                ):
-                    if box_type != b"moov":
+            length = os.fstat(stream.fileno()).st_size
+            tracks: Dict[bytes, Tuple[float, float]] = {}
+            has_media = False
+            # Seek past the movie payload instead of mapping it in a 32-bit process.
+            for box_type, moov_start, moov_end in _iter_mp4_boxes(stream, 0, length):
+                if box_type == b"mdat" and moov_end > moov_start:
+                    has_media = True
+                if box_type != b"moov":
+                    continue
+                movie_timescale = _mp4_movie_timescale(stream, moov_start, moov_end)
+                for child_type, track_start, track_end in _iter_mp4_boxes(stream, moov_start, moov_end):
+                    if child_type != b"trak":
                         continue
-                    movie_timescale = _mp4_movie_timescale(mapped, moov_start, moov_end)
-                    for child_type, track_start, track_end in _iter_mp4_boxes(
-                        mapped, moov_start, moov_end
-                    ):
-                        if child_type != b"trak":
-                            continue
-                        track = _mp4_track_timeline(
-                            mapped, track_start, track_end, movie_timescale
-                        )
-                        if track is None:
-                            continue
-                        handler, start_time, end_time = track
-                        previous = tracks.get(handler)
-                        if previous is None or end_time > previous[1]:
-                            tracks[handler] = (start_time, end_time)
-                video = tracks.get(b"vide")
-                audio = tracks.get(b"soun")
-                if video is None or audio is None:
-                    return None
-                return AVTimeline(
-                    video_start=video[0],
-                    video_end=video[1],
-                    audio_start=audio[0],
-                    audio_end=audio[1],
-                )
+                    track = _mp4_track_timeline(stream, track_start, track_end, movie_timescale)
+                    if track is None:
+                        continue
+                    handler, start_time, end_time = track
+                    previous = tracks.get(handler)
+                    if previous is None or end_time > previous[1]:
+                        tracks[handler] = (start_time, end_time)
+            video = tracks.get(b"vide")
+            audio = tracks.get(b"soun")
+            if not has_media or video is None or audio is None:
+                return None
+            return AVTimeline(video[0], video[1], audio[0], audio[1])
     except (OSError, ValueError, OverflowError):
         return None
 
@@ -1112,12 +1107,60 @@ def media_av_sync_warning(
     return "已保存，但检测到" + "；".join(warnings) + "，建议用原回放链接重试"
 
 
+def validate_replay_timeline(path: Path, expected_duration: float = 0.0) -> AVTimeline:
+    """Require both tracks to reach the end of the authorized replay."""
+    timeline = inspect_mp4_av_timeline(path)
+    if timeline is None:
+        raise MediaDownloadError("回放缺少可验证的音视频轨道")
+    if expected_duration:
+        if min(timeline.video_end, timeline.audio_end) < expected_duration - 2.0:
+            raise MediaDownloadError("回放时长短于完整播放列表，音频或画面不完整")
+        if max(timeline.video_end, timeline.audio_end) > expected_duration + 2.0:
+            raise MediaDownloadError("回放合并后的时长与源播放列表不符")
+    if abs(timeline.audio_start - timeline.video_start) > 1.0:
+        raise MediaDownloadError("回放音视频起始时间不一致")
+    if abs(timeline.audio_end - timeline.video_end) > 2.0:
+        raise MediaDownloadError("回放音视频轨道结束时间不一致")
+    return timeline
+
+
+def _commit_replay_output(
+    source: Path, save_dir: Path, title: str, stop_event: Optional[threading.Event],
+) -> Path:
+    if _stop_requested(stop_event):
+        raise MediaDownloadError("已取消")
+    destination, reservation = _reserve_output(save_dir, title, ".mp4")
+    owns_destination = False
+    try:
+        # Also claim the final name before publishing so an independently
+        # named task can never be replaced between checking and moving.
+        fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        owns_destination = True
+        os.close(fd)
+        os.replace(source, reservation)
+        os.replace(reservation, destination)
+    except FileExistsError:
+        _remove_file(reservation)
+        if owns_destination:
+            _remove_file(destination)
+        raise MediaDownloadError("另一个任务使用了同名路径，请重新保存回放") from None
+    except OSError:
+        _remove_file(reservation)
+        if owns_destination:
+            _remove_file(destination)
+        raise MediaDownloadError("保存回放文件失败") from None
+    return destination
+
+
 def _run_ffmpeg(
     ffmpeg: Path,
     input_value: str,
     output_part: Path,
     stop_event: Optional[threading.Event],
     local_playlist: bool,
+    *,
+    replay_input: str = "",
+    strict: bool = False,
 ) -> None:
     # DingTalk screen shares may legally leave long gaps between video frames.
     # Preserve source PTS so FFmpeg does not compress those gaps as discontinuities.
@@ -1132,16 +1175,22 @@ def _run_ffmpeg(
         "-rw_timeout",
         "30000000",
     ]
-    if local_playlist:
+    if replay_input or strict:
+        command.append("-xerror")
+    if replay_input:
+        command.extend(["-protocol_whitelist", "file"])
+        if replay_input == "concat":
+            command.extend(["-f", "concat", "-safe", "1"])
+    elif local_playlist:
         command.extend(["-protocol_whitelist", "file,http,https,tcp,tls,crypto,data"])
     command.extend(
         [
             "-i",
             input_value,
             "-map",
-            "0:v:0?",
+            "0:v:0" if replay_input or strict else "0:v:0?",
             "-map",
-            "0:a:0?",
+            "0:a:0" if replay_input or strict else "0:a:0?",
             "-c",
             "copy",
             "-avoid_negative_ts",
@@ -1179,6 +1228,8 @@ def _download_playlist(
     stop_event: Optional[threading.Event],
     progress_cb: Optional[ProgressCallback],
     cookies: Mapping[str, str],
+    *,
+    strict: bool = False,
 ) -> Path:
     extension = ".mp4"
     output, part = _reserve_output(save_dir, private.title, extension)
@@ -1196,7 +1247,10 @@ def _download_playlist(
             input_value = private.candidate.url
             local = False
         _emit(progress_cb, "转换中", 35.0, "正在处理媒体流")
-        _run_ffmpeg(ffmpeg, input_value, part, stop_event, local)
+        if strict:
+            _run_ffmpeg(ffmpeg, input_value, part, stop_event, local, strict=True)
+        else:
+            _run_ffmpeg(ffmpeg, input_value, part, stop_event, local)
         if _stop_requested(stop_event):
             raise MediaDownloadError("已取消")
         os.replace(part, output)
@@ -1296,6 +1350,9 @@ def download_authorized_live(
     save_dir: os.PathLike[str] | str,
     stop_event: Optional[threading.Event] = None,
     progress_cb: Optional[ProgressCallback] = None,
+    *,
+    refresh_media: Optional[Callable[[], LiveShareMedia]] = None,
+    segment_workers: int = 4,
 ) -> Tuple[str, Path]:
     """Download only the playback URL returned after official verification.
 
@@ -1312,39 +1369,101 @@ def download_authorized_live(
         output_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
         raise MediaDownloadError("无法创建保存目录") from None
-    fmt = _format_from_url(media.playback_url)
-    candidate = _MediaCandidate(media.playback_url, fmt, "", {}, fmt == "m3u8", 0)
+    try:
+        playback_url = _https_media_url(media.playback_url)
+    except LiveShareError as exc:
+        raise MediaDownloadError(str(exc)) from None
+    fmt = _format_from_url(playback_url)
+    candidate = _MediaCandidate(playback_url, fmt, "", {}, fmt == "m3u8", 0)
     playlist, expected_duration = "", 0.0
     if fmt not in {"mp4", "m4v", "mov"}:
         try:
-            playlist, expected_duration = fetch_complete_playlist(media.playback_url, stop_event=stop_event)
+            playlist, expected_duration = fetch_complete_playlist(playback_url, stop_event=stop_event)
         except LiveShareError as exc:
             raise MediaDownloadError(str(exc)) from None
     private = _ResolvedPrivate(media.title, candidate, 1, playlist, KIND_LIVE)
-    # FFmpeg also handles endpoints without a filename extension; keeping the
-    # original timestamps uses the same A/V policy as ordinary replay downloads.
-    # Validate in an isolated staging directory before promoting a final file.
-    with tempfile.TemporaryDirectory(prefix=".share-download-", dir=output_dir) as staging:
-        def staged_progress(status, progress, message):
-            if status == "完成":
-                _emit(progress_cb, "转换中", 98.0, "正在检查完整性")
-            else:
-                _emit(progress_cb, status, progress, message)
-        output = _download_playlist(private, ffmpeg_path, Path(staging), stop_event, staged_progress, {})
-        if expected_duration:
-            timeline = inspect_mp4_av_timeline(output)
-            if timeline is None or max(timeline.video_end, timeline.audio_end) < expected_duration - 2.0:
-                raise MediaDownloadError("分享视频时长短于完整播放列表，未保存不完整结果，请重试")
-        destination, reservation = _reserve_output(output_dir, media.title, ".mp4")
+    with tempfile.TemporaryDirectory(prefix=".replay-download-", dir=output_dir) as staging:
+        staging_dir = Path(staging)
+
+        def refresh_playlist() -> str:
+            assert refresh_media is not None
+            _emit(progress_cb, "下载中", progress_value, "正在重新获取分片授权，已下载分片保留…")
+            refreshed = refresh_media()
+            if refreshed.canonical_url != media.canonical_url:
+                raise LiveShareError("钉钉返回了不同的回放，已停止合并")
+            playlist_text, _ = fetch_complete_playlist(refreshed.playback_url, stop_event=stop_event)
+            return playlist_text
+
+        progress_value = 0.0
+
+        def segments_progress(done: int, total: int) -> None:
+            nonlocal progress_value
+            progress_value = done * 90.0 / total
+            _emit(progress_cb, "下载中", progress_value, f"已校验分片 {done}/{total}")
+
         try:
-            os.replace(output, reservation)
-            os.replace(reservation, destination)
-        except OSError:
-            _remove_file(reservation)
-            raise MediaDownloadError("分享视频保存失败") from None
-        output = destination
+            segments = parse_transport_stream_playlist(playlist)
+            if segments:
+                periods = stage_replay_periods(
+                    segments, staging_dir, stop_event=stop_event, workers=segment_workers,
+                    refresh=refresh_playlist if refresh_media is not None else None,
+                    progress=segments_progress,
+                )
+                _emit(progress_cb, "转换中", 92.0, "分片齐全，正在合并音视频…")
+                output = _merge_replay_periods(periods, ffmpeg_path, staging_dir, stop_event)
+            else:
+                # A direct MP4 or a different authenticated HLS format still
+                # uses the compatible remux path, with the same final checks.
+                def staged_progress(status, progress, message):
+                    if status != "完成":
+                        _emit(progress_cb, status, progress, message)
+
+                output = _download_playlist(private, ffmpeg_path, staging_dir, stop_event, staged_progress, {}, strict=True)
+        except LiveShareError as exc:
+            raise MediaDownloadError(str(exc)) from None
+        _emit(progress_cb, "转换中", 98.0, "正在核对音频和画面时长…")
+        validate_replay_timeline(output, expected_duration)
+        output = _commit_replay_output(output, output_dir, media.title, stop_event)
     _emit(progress_cb, "完成", 100.0, "下载完成")
     return media.title, output
+
+
+def _merge_replay_periods(
+    periods: list[tuple[Path, float]],
+    ffmpeg: Path,
+    staging_dir: Path,
+    stop_event: Optional[threading.Event],
+) -> Path:
+    if not periods:
+        raise MediaDownloadError("钉钉播放列表没有可合并的分片")
+    pieces = []
+    for index, (manifest, duration) in enumerate(periods):
+        output = staging_dir / f"period-{index}.mp4"
+        _run_ffmpeg(ffmpeg, str(manifest), output, stop_event, True, replay_input="hls")
+        timeline = validate_replay_timeline(output, duration)
+        pieces.append((output, duration, timeline))
+    if len(pieces) == 1:
+        return pieces[0][0]
+    return _join_replay_periods(pieces, ffmpeg, staging_dir, stop_event)
+
+
+def _join_replay_periods(
+    pieces: list[tuple[Path, float, AVTimeline]],
+    ffmpeg: Path,
+    staging_dir: Path,
+    stop_event: Optional[threading.Event],
+) -> Path:
+    concat = ["ffconcat version 1.0"]
+    for path, duration, timeline in pieces:
+        # The concat demuxer subtracts each file's earliest start time. A
+        # manifest's rounded EXTINF can still overlap the last audio packet.
+        elapsed = max(timeline.video_end, timeline.audio_end) - min(timeline.video_start, timeline.audio_start)
+        concat.extend((f"file '{path.name}'", f"duration {max(duration, elapsed):.9f}"))
+    manifest = staging_dir / "periods.ffconcat"
+    manifest.write_text("\n".join(concat) + "\n", encoding="utf-8")
+    output = staging_dir / "replay.mp4"
+    _run_ffmpeg(ffmpeg, str(manifest), output, stop_event, False, replay_input="concat")
+    return output
 
 
 def download_resolved(
@@ -1384,12 +1503,37 @@ def download_resolved(
         private = _parse_private_info(raw_info, actual_kind)
         if private.candidate is None and not private.m3u8_content:
             raise MediaDownloadError("解析结果中没有可下载媒体")
-        if private.m3u8_content or (
+        is_playlist = bool(private.m3u8_content) or (
             private.candidate is not None
             and (private.candidate.need_merge or private.candidate.format.lower() in {"m3u8", "hls"} or _extension_from_url(private.candidate.url) == ".m3u8")
-        ):
+        )
+        if actual_kind == KIND_LIVE:
+            return private.title, _download_compatible_replay(
+                private, ffmpeg_path, output_dir, stop_event, progress_cb, is_playlist,
+            )
+        if is_playlist:
             return private.title, _download_playlist(private, ffmpeg_path, output_dir, stop_event, progress_cb, cookies)
         return private.title, _download_direct(private, output_dir, cookies, stop_event, progress_cb)
+
+
+def _download_compatible_replay(
+    private: _ResolvedPrivate,
+    ffmpeg: Path,
+    save_dir: Path,
+    stop_event: Optional[threading.Event],
+    progress_cb: Optional[ProgressCallback],
+    is_playlist: bool,
+) -> Path:
+    if private.candidate is None:
+        raise MediaDownloadError("兼容解析未提供可核验的回放地址")
+    if is_playlist and _format_from_url(private.candidate.url) in {"mp4", "m4v", "mov"}:
+        raise MediaDownloadError("兼容解析返回的地址与播放列表不符")
+    # Revalidate the playlist at the upstream address; do not trust an inline
+    # preview from the extractor. Both engines use the same remux/commit checks.
+    _, output = download_authorized_live(
+        LiveShareMedia(private.title, "", private.candidate.url), ffmpeg, save_dir, stop_event, progress_cb,
+    )
+    return output
 
 
 __all__ = [
@@ -1412,4 +1556,5 @@ __all__ = [
     "resolve_with_mediago",
     "safe_output_stem",
     "temporary_netscape_cookie_file",
+    "validate_replay_timeline",
 ]

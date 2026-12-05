@@ -44,7 +44,7 @@ def _test_mp4(video_ms: int, audio_ms: Optional[int]) -> bytes:
     tracks = track(b"vide", video_ms)
     if audio_ms is not None:
         tracks += track(b"soun", audio_ms)
-    return _mp4_box(b"ftyp", b"isom\0\0\2\0isom") + _mp4_box(b"moov", mvhd + tracks)
+    return _mp4_box(b"ftyp", b"isom\0\0\2\0isom") + _mp4_box(b"moov", mvhd + tracks) + _mp4_box(b"mdat", b"media")
 
 
 class _FakeProcess:
@@ -186,7 +186,7 @@ class DingtalkMediaTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "version1.mp4"
-            path.write_bytes(payload)
+            path.write_bytes(payload + _mp4_box(b"mdat", b"media"))
             timeline = media.inspect_mp4_av_timeline(path)
             self.assertIsNotNone(timeline)
             assert timeline is not None
@@ -210,6 +210,22 @@ class DingtalkMediaTests(unittest.TestCase):
                 "无法确认音视频轨完整性",
                 media.media_av_sync_warning(single, require_av=True),
             )
+
+    def test_replay_rejects_truncated_media_box_and_each_missing_or_short_track(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "replay.mp4"
+            for payload, reason in (
+                (_test_mp4(10_000, 10_000)[:-1], "缺少可验证"),
+                (_test_mp4(10_000, None), "缺少可验证"),
+                (_test_mp4(10_000, 6_000), "时长短于"),
+                (_test_mp4(6_000, 10_000), "时长短于"),
+                (_test_mp4(6_000, 6_000), "时长短于"),
+            ):
+                path.write_bytes(payload)
+                with self.subTest(reason=reason), self.assertRaisesRegex(media.MediaDownloadError, reason):
+                    media.validate_replay_timeline(path, 10.0)
+            path.write_bytes(_test_mp4(10_048, 10_020))
+            media.validate_replay_timeline(path, 10.0)
 
     def test_external_process_timeout_is_actionable(self):
         process = _HangingProcess()
